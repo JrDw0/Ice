@@ -264,7 +264,18 @@ final class MenuBarItemImageCache: ObservableObject {
             newImages.merge(sectionImages) { (_, new) in new }
         }
 
-        await MainActor.run { [newImages] in
+        // Get the set of valid item tags from all sections to clean up stale entries.
+        // This prevents the cache from growing indefinitely. (Fixes #530)
+        var allValidTags = Set<MenuBarItemTag>()
+        for sectionName in MenuBarSection.Name.allCases {
+            let items = await appState.itemManager.itemCache.managedItems(for: sectionName)
+            allValidTags.formUnion(items.map(\.tag))
+        }
+
+        await MainActor.run { [newImages, allValidTags] in
+            // Remove images for items that no longer exist in the item cache.
+            images = images.filter { allValidTags.contains($0.key) }
+            // Merge in the new images.
             images.merge(newImages) { (_, new) in new }
         }
     }

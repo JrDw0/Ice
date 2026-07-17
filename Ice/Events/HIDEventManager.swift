@@ -150,6 +150,32 @@ final class HIDEventManager: ObservableObject {
             .store(in: &c)
         }
 
+        if let appState {
+            // If "Show on click", "Show on hover", "Show on scroll", and "Show secondary
+            // context menu" are all disabled, stop all monitors to save resources and prevent
+            // potential issues.
+            Publishers.CombineLatest4(
+                appState.settings.general.$showOnClick,
+                appState.settings.general.$showOnHover,
+                appState.settings.general.$showOnScroll,
+                appState.settings.advanced.$enableSecondaryContextMenu
+            )
+            .map { $0 || $1 || $2 || $3 }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] anyEnabled in
+                guard let self else {
+                    return
+                }
+                if anyEnabled {
+                    self.startAll()
+                } else {
+                    self.stopAll()
+                }
+            }
+            .store(in: &c)
+        }
+
         cancellables = c
     }
 
