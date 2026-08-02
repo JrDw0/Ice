@@ -14,6 +14,13 @@ enum ScreenCapture {
     /// Returns a Boolean value that indicates whether the app has screen
     /// capture permissions.
     static func checkPermissions() -> Bool {
+        // Fast path once the app is granted screen capture access. This is
+        // polled every second by `ScreenRecordingPermission`, so returning
+        // early here avoids re-enumerating the entire menu bar window list on
+        // every poll once the permission is granted.
+        if CGPreflightScreenCaptureAccess() {
+            return true
+        }
         for windowID in Bridging.getMenuBarWindowList(option: [.itemsOnly, .activeSpace]) {
             guard
                 let window = WindowInfo(windowID: windowID),

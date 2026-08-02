@@ -82,6 +82,30 @@ final class HIDEventManager: ObservableObject {
         return event
     }
 
+    /// Coalescing interval for the mouse-move tap.
+    ///
+    /// HID mouse-move events fire at hundreds of events per second, but the
+    /// work performed in `handleShowOnHover` (menu bar item hit-testing and
+    /// window enumeration) is comparatively expensive. Because `showOnHover`
+    /// already applies a `showOnHoverDelay` before acting, a coalescing
+    /// interval well below that delay is imperceptible to the user.
+    private static let mouseMovedCoalescingInterval: CFTimeInterval = 0.05
+
+    /// The last time the mouse-move tap actually processed an event.
+    private var lastMouseMovedProcessedAt: CFTimeInterval = 0
+
+    /// Maximum age of the cached menu bar item hit-test bounds before they
+    /// are rebuilt from the window server.
+    ///
+    /// Menu bar item window bounds do not change when the mouse moves, so a
+    /// short time-to-live lets `isMouseInsideMenuBarItem` hit-test against an
+    /// in-memory snapshot instead of performing a window enumeration on every
+    /// mouse-move event.
+    private static let menuBarItemBoundsCacheTTL: CFTimeInterval = 0.15
+
+    /// Cached menu bar item hit-test bounds, along with the time they were built.
+    private var cachedMenuBarItemBounds: (bounds: [(windowID: CGWindowID, rect: CGRect)], cachedAt: CFTimeInterval)?
+
     /// Tap for mouse moved events.
     private(set) lazy var mouseMovedTap = EventTap(
         type: .mouseMoved,
@@ -89,9 +113,18 @@ final class HIDEventManager: ObservableObject {
         placement: .tailAppendEventTap,
         option: .listenOnly
     ) { [weak self] _, event in
-        if let self, isEnabled, let appState, let screen = bestScreen(appState: appState) {
-            handleShowOnHover(appState: appState, screen: screen)
+        guard let self, isEnabled, let appState, let screen = bestScreen(appState: appState) else {
+            return event
         }
+
+        // Skip most events to avoid running the hit-test per mouse-move event.
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastMouseMovedProcessedAt >= Self.mouseMovedCoalescingInterval else {
+            return event
+        }
+        lastMouseMovedProcessedAt = now
+
+        handleShowOnHover(appState: appState, screen: screen)
         return event
     }
 
@@ -541,13 +574,28 @@ extension HIDEventManager {
         guard let mouseLocation = MouseHelpers.locationCoreGraphics else {
             return false
         }
-        let windowIDs = Bridging.getMenuBarWindowList(option: [.onScreen, .activeSpace, .itemsOnly])
-        return windowIDs.contains { windowID in
-            guard let bounds = Bridging.getWindowBounds(for: windowID) else {
-                return false
+        let now = CFAbsoluteTimeGetCurrent()
+
+        // Reuse the snapshot while it's fresh, so mouse-move events don't
+        // each pay for a window-server enumeration.
+        let bounds: [(windowID: CGWindowID, rect: CGRect)]
+        if
+            let cache = cachedMenuBarItemBounds,
+            now - cache.cachedAt < Self.menuBarItemBoundsCacheTTL
+        {
+            bounds = cache.bounds
+        } else {
+            let windowIDs = Bridging.getMenuBarWindowList(option: [.onScreen, .activeSpace, .itemsOnly])
+            bounds = windowIDs.compactMap { windowID in
+                guard let rect = Bridging.getWindowBounds(for: windowID) else {
+                    return nil
+                }
+                return (windowID, rect)
             }
-            return bounds.contains(mouseLocation)
+            cachedMenuBarItemBounds = (bounds: bounds, cachedAt: now)
         }
+
+        return bounds.contains { $0.rect.contains(mouseLocation) }
     }
 
     /// A Boolean value that indicates whether the mouse pointer is within
